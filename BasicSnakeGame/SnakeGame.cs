@@ -1,3 +1,6 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using SnakeGame;
 using Timer = System.Windows.Forms.Timer;
 
 namespace BasicSnakeGame;
@@ -8,13 +11,16 @@ public partial class SnakeGame : Form
     private const int CellSize = 40;
     private const int Cols = 30;
     private const int Rows = 20;
-    private const int HeaderHeight = 50;
+    private const int HeaderHeight = 55;
     private const int BoardWidth = Cols * CellSize;
     private const int BoardHeight = Rows * CellSize + HeaderHeight;
 
     // ---------- Game ----------
     private const int TickMs = 120;
     private const int InitialLength = 3;
+    private readonly Font titleFont = new("Segoe UI", 36);
+    private readonly Font textFont = new("Segoe UI", 16);
+    private readonly Font hintFont = new("Segoe UI", 12);
 
     // ---------- State ----------
 
@@ -24,11 +30,16 @@ public partial class SnakeGame : Form
     // (1,0) right, (-1,0) left, (0,-1) up, (0,1) down
     private Point dir;
     private Point apple;
+    private SaveData saveData = SaveData.Load();
     private int score;
+    private int highScore;
+    private bool isGameStarted;
     private bool isGameOver;
+    private bool isGamePaused;
+    private bool drawHighScores;
     private readonly Random rng = new();
     private readonly Timer timer = new();
-
+    
     public SnakeGame()
     {
         InitializeComponent();
@@ -38,11 +49,11 @@ public partial class SnakeGame : Form
         StartPosition = FormStartPosition.CenterScreen;
         DoubleBuffered = true;
         BackColor = Color.Black;
+        Text = "SnakeGame";
 
+        isGameStarted = false;
         timer.Interval = TickMs;
         timer.Tick += (s, e) => { Step(); Invalidate(); };
-
-        SetupGame();
     }
 
     private void SetupGame()
@@ -54,10 +65,13 @@ public partial class SnakeGame : Form
         }
         dir = new Point(1, 0);
         score = 0;
+        highScore = GetHighScore();
         isGameOver = false;
+        isGamePaused = false;
         PlaceApple();
         timer.Start();
     }
+    
     private void PlaceApple()
     {
         do
@@ -65,6 +79,7 @@ public partial class SnakeGame : Form
             apple = new Point(rng.Next(Cols), rng.Next(Rows));
         } while (snake.Contains(apple));
     }
+
     private void Step()
     {
         if (isGameOver) return;
@@ -97,22 +112,78 @@ public partial class SnakeGame : Form
             snake.RemoveAt(snake.Count - 1);
         }
     }
+
     private bool IsOutOfBounds(Point cell)
     {
         return cell.X < 0 || cell.X >= Cols || cell.Y < 0 || cell.Y >= Rows;
     }
+
     private bool IsSelfCollision(Point cell)
     {
         return cell != snake[snake.Count - 1] && snake.Contains(cell);
     }
+
     private void GameOver()
     {
         isGameOver = true;
+        HandleHighScores();
         timer.Stop();
     }
+
     protected override void OnKeyDown(KeyEventArgs e)
     {
         base.OnKeyDown(e);
+
+        if (drawHighScores)
+        {
+            if (e.KeyCode == Keys.Escape)
+            {
+                drawHighScores = false;
+                Invalidate();
+            }
+            return;
+        }
+
+        if (!isGameStarted)
+        {
+            if (e.KeyCode == Keys.Enter)
+            {
+                isGameStarted = true;
+                SetupGame();
+                Invalidate();
+            }
+
+            if (e.KeyCode == Keys.H) 
+            {
+                drawHighScores = true;
+                Invalidate();
+            }
+            
+            return;
+        }
+
+        if (e.KeyCode == Keys.H && (isGamePaused || isGameOver))
+        {
+            drawHighScores = true;
+            Invalidate();
+            return;
+        }
+
+        if (e.KeyCode == Keys.P && !isGameOver)
+        {
+            TogglePause();
+            Invalidate();
+            return;
+        }
+
+        if (e.KeyCode == Keys.Space && isGameOver)
+        {
+            SetupGame();
+            Invalidate();
+            return;
+        }
+
+        if (isGamePaused || isGameOver) return;
 
         if (e.KeyCode == Keys.Up || e.KeyCode == Keys.W)
         {
@@ -130,23 +201,40 @@ public partial class SnakeGame : Form
         {
             if (dir != new Point(-1, 0)) dir = new Point(1, 0);
         }
-
-        if (e.KeyCode == Keys.Space && isGameOver)
-        {
-            SetupGame();
-            Invalidate();
-        }
     }
+
+    private void TogglePause()
+    {
+        isGamePaused = !isGamePaused;
+        if (isGamePaused) timer.Stop();
+        else timer.Start();
+    }
+
     protected override void OnPaint(PaintEventArgs e)
     {
         base.OnPaint(e);
         Graphics g = e.Graphics;
 
+        if (drawHighScores)
+        {
+            DrawHighScores(g);
+            return;
+        }
+
+        if (!isGameStarted)
+        {
+            DrawGameInit(g);
+            return;
+        }
+
         DrawHeader(g);
         DrawApple(g);
         DrawSnake(g);
         if (isGameOver) DrawGameOver(g);
+        if (isGamePaused) DrawGamePaused(g);
+        if (drawHighScores) DrawHighScores(g);
     }
+
     private Rectangle CellToRect(Point cell)
     {
         int x = cell.X * CellSize;
@@ -154,6 +242,7 @@ public partial class SnakeGame : Form
 
         return new Rectangle(x, y, CellSize, CellSize);
     }
+
     private void DrawSnake(Graphics g)
     {
         for (int i = 1; i < snake.Count; i++)
@@ -163,25 +252,81 @@ public partial class SnakeGame : Form
 
         g.FillRectangle(Brushes.LimeGreen, CellToRect(snake[0]));
     }
+
     private void DrawApple(Graphics g)
     {
         g.FillRectangle(Brushes.Red, CellToRect(apple));
     }
+
     private void DrawHeader(Graphics g)
     {
         g.FillRectangle(Brushes.DarkGreen, 0, 0, BoardWidth, HeaderHeight);
-        g.DrawString("Score: " + score, new Font("Segoe UI", 16), Brushes.White, 10, 10);
+        g.DrawString("Score: " + score, textFont, Brushes.White, 10, 10);
+        SizeF highSize = g.MeasureString("High Score: " + highScore, textFont);
+        g.DrawString("High Score: " + highScore, textFont, Brushes.White, BoardWidth - highSize.Width - 10, 10);
     }
-    private void DrawGameOver(Graphics g)
-    {
-        SizeF sizeGameOver = g.MeasureString("Game Over", new Font("Segoe UI", 32));
-        SizeF sizeSpace = g.MeasureString("Press space to restart", new Font("Segoe UI", 16));
-        int x1 = (BoardWidth - (int)sizeGameOver.Width) / 2;
-        int y1 = (BoardHeight - (int)sizeGameOver.Height) / 2;
-        int x2 = (BoardWidth - (int)sizeSpace.Width) / 2;
-        int y2 = y1 + (int)sizeGameOver.Height + 10;
 
-        g.DrawString("Game Over", new Font("Segoe UI", 32), Brushes.White, x1, y1);
-        g.DrawString("Press space to restart", new Font("Segoe UI", 16), Brushes.White, x2, y2);
+    private void DrawCenteredLines(Graphics g, params (string Text, Font Font, Brush Brush)[] lines)
+    {
+        const int spacing = 10;
+
+        SizeF[] sizes = lines.Select(l => g.MeasureString(l.Text, l.Font)).ToArray();
+        float totalHeight = sizes.Sum(s => s.Height) + spacing * (lines.Length - 1);
+        float y = (BoardHeight - totalHeight) / 2;
+
+        for (int i = 0; i < lines.Length; i++)
+        {
+            float x = (BoardWidth - sizes[i].Width) / 2;
+            g.DrawString(lines[i].Text, lines[i].Font, lines[i].Brush, x, y);
+            y += sizes[i].Height + spacing;
+        }
+    }
+
+    private void DrawGameInit(Graphics g) => 
+        DrawCenteredLines(g,
+        ("Welcome to C# Snake!", titleFont, Brushes.LimeGreen),
+        ("Press either WASD or Arrow keys to move", hintFont, Brushes.Gray),
+        ("Press P to Pause", hintFont, Brushes.Gray),
+        ("Press H to see your highscores", hintFont, Brushes.White),
+        ("Press Enter to start", textFont, Brushes.White));
+
+    private void DrawGameOver(Graphics g) => 
+        DrawCenteredLines(g,
+        ("Game Over :(", titleFont, Brushes.White),
+        ($"Score: {score}", textFont, Brushes.LimeGreen),
+        ("Press H to see your highscores", hintFont, Brushes.Gray),
+        ("Press Space to restart", hintFont, Brushes.Gray));
+
+    private void DrawHighScores(Graphics g)
+    {
+        int[] scores = saveData.Highscores;
+        var arr = new (string Text, Font Font, Brush Brush)[scores.Length + 2];
+        arr[0] = ("HIGH SCORES", titleFont, Brushes.LimeGreen);
+
+        for (int i = 0; i < scores.Length; i++)
+        {
+            string value = scores[i] > 0 ? scores[i].ToString() : "---";
+            string line = $"{i + 1}. {value}";
+            arr[i + 1] = (line, textFont, Brushes.White);
+        }
+
+        arr[^1] = ("Press Esc to go back", hintFont, Brushes.Gray);
+
+        DrawCenteredLines(g, arr);
+    }
+
+    private void DrawGamePaused(Graphics g) => 
+        DrawCenteredLines(g,
+            ("Game Paused", titleFont, Brushes.White),
+            ("Press H to see your highscores", hintFont, Brushes.Gray),
+            ("Press P to continue", hintFont, Brushes.Gray));
+
+    private int GetHighScore() => highScore = SaveData.Load().HighScore;
+
+    private void HandleHighScores()
+    {
+        if (saveData.TryAddScore(score)) saveData.Save();
+        highScore = saveData.HighScore;
+        Invalidate();
     }
 }
